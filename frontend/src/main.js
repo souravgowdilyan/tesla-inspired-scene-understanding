@@ -1,0 +1,147 @@
+// Entry point: wires the WebSocket stream to the 3D world and the HUD.
+import { World } from './world.js';
+import { Hud } from './hud.js';
+
+const $ = (id) => document.getElementById(id);
+const world = new World($('viewport'));
+const hud = new Hud();
+window.dashboard = { world, hud };   // handy for debugging in the browser console (F12)
+
+const select = (id) => { world.selectedId = id; hud.select(id); };
+world.onSelect = select;
+hud.onSelect = (id) => select(hud.selectedId === id ? null : id);
+
+// ---- connection --------------------------------------------------------
+let ws, playing = true;
+const send = (m) => ws?.readyState === 1 && ws.send(JSON.stringify(m));
+
+function sendCameras() {
+  const cameras = [...document.querySelectorAll('.cam-toggle:checked')].map((el) => el.value);
+  send({ cmd: 'cameras', cameras });
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => {
+    $('status').textContent = 'Connected';
+    send({ cmd: 'weather', value: $('weather').value });
+    send({ cmd: 'night_enhance', value: $('nightVision').checked });
+    sendCameras();
+    send({ cmd: 'load', source: $('source').value || 'sim' });
+  };
+  ws.onclose = () => { $('status').textContent = 'Disconnected, retrying…'; setTimeout(connect, 1500); };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'scene') {
+      world.applyScene(m);
+      hud.applyScene(m, world.displayedObjects());
+      countFrame(m);
+    } else if (m.type === 'status') {
+      $('status').textContent = m.text;
+    } else if (m.type === 'error') {
+      $('status').textContent = `Error: ${m.text}`;
+    }
+  };
+}
+
+async function loadSources() {
+  const sel = $('source');
+  sel.innerHTML = '<option value="sim">Simulation: highway</option>'
+    + '<option value="sim_india">Simulation: Indian street (3+3)</option>'
+    + '<option value="sim_india_2">Simulation: Indian road (2+2)</option>'
+    + '<option value="sim_india_1">Simulation: Indian road (1+1)</option>';
+  try {
+    const vids = await (await fetch('/api/videos')).json();
+    for (const v of vids) sel.insertAdjacentHTML('beforeend', `<option value="${v}">${v}</option>`);
+    const want = new URLSearchParams(location.search).get('source');
+    if (want && [...sel.options].some((o) => o.value === want)) sel.value = want;
+    else if (vids.length) sel.value = vids[0];
+  } catch { /* backend without videos */ }
+}
+
+// ---- stats ---------------------------------------------------------------
+let frames = 0, lastStat = performance.now(), lastProc = 0;
+function countFrame(m) { frames++; lastProc = m.proc_ms; }
+function updateStats(now) {
+  if (now - lastStat < 1000) return;
+  const fps = (frames * 1000) / (now - lastStat);
+  $('fps').textContent = `${fps.toFixed(1)} scene fps${lastProc ? ` · ${lastProc.toFixed(0)} ms/frame` : ''}`;
+  frames = 0; lastStat = now;
+}
+
+// ---- UI ------------------------------------------------------------------
+$('source').onchange = () => { select(null); send({ cmd: 'load', source: $('source').value }); };
+const togglePlay = () => {
+  playing = !playing;
+  send({ cmd: playing ? 'play' : 'pause' });
+  $('play').textContent = playing ? 'Pause' : 'Play';
+};
+$('play').onclick = togglePlay;
+const setView = (v) => {
+  world.setView(v);
+  document.querySelectorAll('#views button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+};
+document.querySelectorAll('#views button').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+$('showField').onchange = (e) => (world.riskField.mesh.visible = e.target.checked);
+$('showPaths').onchange = (e) => (world.showPaths = e.target.checked);
+$('showLabels').onchange = (e) => (world.showLabels = e.target.checked);
+$('showProj').onchange = (e) => (world.projection.enabled = e.target.checked);
+const setWeather = (v) => {
+  world.env.set(v);
+  send({ cmd: 'weather', value: v });
+  if (v === 'night' && !$('nightVision').checked) {
+    $('nightVision').checked = true;
+    send({ cmd: 'night_enhance', value: true });
+  }
+};
+$('weather').onchange = (e) => setWeather(e.target.value);
+$('nightVision').onchange = (e) => send({ cmd: 'night_enhance', value: e.target.checked });
+document.querySelectorAll('.cam-toggle').forEach((el) => { el.onchange = sendCameras; });
+$('camFileInput').onchange = async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const role = $('importRole').value;
+  $('status').textContent = `Importing ${role} camera…`;
+  try {
+    const q = new URLSearchParams({ role, filename: file.name });
+    const res = await fetch(`/api/cameras/upload?${q}`, { method: 'POST', body: file });
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    send({ cmd: 'import_camera', role: data.role, filename: data.filename, uploaded: true });
+    $('status').textContent = `Imported ${role}: ${file.name}`;
+  } catch (err) {
+    $('status').textContent = `Import failed: ${err.message}`;
+  } finally {
+    e.target.value = '';
+  }
+};
+$('clearCamBtn').onclick = () => {
+  const role = $('importRole').value;
+  send({ cmd: 'import_camera', role, filename: null });
+};
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  if (e.key === '1') setView('chase');
+  if (e.key === '2') setView('top');
+  if (e.key === '3') setView('orbit');
+  if (e.key === 'Escape') select(null);
+  if (e.key === 'p' || e.key === 'P') { $('showProj').click(); }
+  if (e.key === 'l' || e.key === 'L') { $('showLabels').click(); }
+  if (e.key === 'r' || e.key === 'R') { $('showField').click(); }
+  if (e.key === 'n' || e.key === 'N') { $('nightVision').click(); }
+});
+
+// ---- render loop -----------------------------------------------------------
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  world.tick(dt, now / 1000);
+  updateStats(now);
+  requestAnimationFrame(loop);
+}
+
+await loadSources();
+connect();
+requestAnimationFrame(loop);

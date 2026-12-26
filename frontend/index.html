@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SMART 3D View Live Assist</title>
+  <link rel="stylesheet" href="style.css?v=3" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span> SMART 3D View Live Assist <small>multi-camera 3D scene understanding</small></div>
+    <div class="controls">
+      <select id="source" title="Input source"></select>
+      <button id="play" title="Play / pause (space)">Pause</button>
+      <div class="seg" id="views">
+        <button data-view="chase" class="on" title="1">Chase</button>
+        <button data-view="top" title="2">Top</button>
+        <button data-view="orbit" title="3">Orbit</button>
+        <button data-view="driver" title="4">Driver</button>
+      </div>
+      <select id="weather" title="Environment simulation (also changes risk thresholds)">
+        <option value="day">☀ Day</option>
+        <option value="night">☾ Night</option>
+        <option value="rain">☂ Rain</option>
+        <option value="fog">≋ Fog</option>
+      </select>
+      <label class="toggle" title="Predictive risk heat-map on the road (R)"><input type="checkbox" id="showField" /> Risk field</label>
+      <label class="toggle" title="Predicted trajectories of other road users"><input type="checkbox" id="showPaths" checked /> Motion paths</label>
+      <label class="toggle" title="Class and movement labels above objects (L)"><input type="checkbox" id="showLabels" checked /> Labels</label>
+      <label class="toggle" title="Project the camera image onto the 3D road (P)"><input type="checkbox" id="showProj" /> Road projection</label>
+      <label class="toggle" title="Low-light CLAHE + gamma boost for night dashcam video (N)"><input type="checkbox" id="nightVision" /> Night vision</label>
+    </div>
+    <div class="stats"><span id="status">Connecting…</span><span id="fps"></span></div>
+  </header>
+
+  <main>
+    <section id="viewport">
+      <section id="driverView" aria-live="polite" hidden>
+        <div class="driver-status" id="driverStatus">NO CURRENT ALERT</div>
+        <div class="driver-lanes" id="driverLanes"></div>
+        <div class="simulated-badge">SIMULATED V2V CAR</div>
+      </section>
+      <div id="edge" class="edge safe"></div>
+      <div id="speedo" class="speedo" title="Ego speed measured from the video (visual odometry)">
+        <div class="speed-row"><span id="speedVal">0</span><span class="unit">km/h</span></div>
+        <div id="gears" class="gears"><span data-g="P">P</span><span data-g="R">R</span><span data-g="N">N</span><span data-g="D">D</span></div>
+        <div id="egoState" class="ego-state">STOPPED</div>
+      </div>
+      <div id="cluster" class="cluster">
+        <div id="autosteer" class="autosteer off" title="Lane lines found: driving assistance can follow the lane">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M3.2 11h6.6M14.2 11h6.6M12 14.2V21"/></svg>
+          <span id="autosteerText">No lane</span>
+        </div>
+      </div>
+      <div id="threat" class="threat safe"><span id="threatText">ALL CLEAR</span></div>
+      <div id="ldw" class="ldw" hidden></div>
+      <div id="legend">
+        <span><i class="sw safe"></i>safe</span><span><i class="sw caution"></i>caution</span><span><i class="sw danger"></i>danger</span>
+      </div>
+    </section>
+
+    <aside id="side">
+      <div class="card" id="tracksCard">
+        <div class="card-h">Detected road users <small id="trackSummary">waiting for scene</small></div>
+        <div id="trackGroups"></div>
+      </div>
+      <div class="card cam">
+        <div class="card-h">Camera · detections</div>
+        <div class="cam-wrap">
+          <img id="frame" alt="Dashcam frame with detections" hidden />
+          <div id="noframe">Waiting for camera feed…</div>
+        </div>
+      </div>
+
+      <div class="card" id="overtakeCard">
+        <div class="card-h">Overtaking Assist <small id="overtakeBadge" class="ot-badge unavailable">UNAVAILABLE</small></div>
+        <p id="overtakeReason" class="calib">Waiting for lane &amp; traffic data…</p>
+      </div>
+
+      <div class="card" id="fusionCard">
+        <div class="card-h">Road-Safety Camera Fusion <small id="fusionMode">dashcam only</small></div>
+        <div class="fusion-toggles">
+          <label><input type="checkbox" class="cam-toggle" value="overhead" checked /> Overhead (Banner)</label>
+          <label><input type="checkbox" class="cam-toggle" value="left" checked /> Left Roadside</label>
+          <label><input type="checkbox" class="cam-toggle" value="right" checked /> Right Roadside</label>
+        </div>
+        <p id="fusionStatus" class="calib">Gantry coverage inactive · using dashcam</p>
+        <div id="fusionCounts" class="chaos-mix"></div>
+        <div class="fusion-import">
+          <select id="importRole" title="Camera mount position">
+            <option value="overhead">Overhead (Banner)</option>
+            <option value="left">Left Roadside</option>
+            <option value="right">Right Roadside</option>
+          </select>
+          <label class="import-btn" title="Import road-safety camera video">Import Feed<input type="file" id="camFileInput" accept="video/*" hidden /></label>
+          <button id="clearCamBtn" type="button" title="Clear imported feed for selected role">Clear</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h">Alerts <small>click to inspect</small></div>
+        <ul id="alerts"><li class="empty">No hazards detected</li></ul>
+      </div>
+
+      <div class="card" id="chaosCard" hidden>
+        <div class="card-h">Road Chaos Index <small>India: unstructured traffic</small></div>
+        <div class="chaos-top"><span id="chaosScore">0</span><span id="chaosLabel">calm</span></div>
+        <div id="chaosBars" class="chaos-bars"></div>
+        <div id="chaosMix" class="chaos-mix"></div>
+        <p id="vlaneInfo" class="calib"></p>
+      </div>
+
+      <div class="card" id="violCard" hidden>
+        <div class="card-h">Traffic violations <small id="violCount"></small></div>
+        <ul id="violList"></ul>
+      </div>
+
+      <div class="card" id="inspect" hidden>
+        <div class="card-h">Object <span id="insTitle"></span></div>
+        <div class="grid" id="insGrid"></div>
+        <div class="bar"><div id="insBar"></div></div>
+        <p id="insReason"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-h">Risk timeline <small>last 20 s</small></div>
+        <canvas id="timeline" height="70"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="card-h">Pipeline <small id="pipeTotal"></small></div>
+        <div id="pipeBar" class="pipe-bar"></div>
+        <div id="pipeLegend" class="pipe-legend"></div>
+        <p id="calib" class="calib"></p>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

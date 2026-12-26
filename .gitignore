@@ -1,0 +1,14 @@
+backend/.venv/
+.venv/
+__pycache__/
+*.pyc
+*.pt
+.impeccable/
+.DS_Store
+.pytest_cache/
+backend/weights/
+*.aux
+*.log
+*.out
+*.synctex.gz
+.venv-unix/
